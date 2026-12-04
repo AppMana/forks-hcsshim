@@ -1,0 +1,26 @@
+name: Fork tests
+on:
+  push:
+    branches: ['appmana-*']
+    tags: ['v*-appmana.post.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          show-progress: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Fork unit tests
+        run: go test -count=1 -v -run 'NamedCimLock' ./internal/winapi/
+      - name: Build the shim
+        run: go build -trimpath -o containerd-shim-runhcs-v1.exe ./cmd/containerd-shim-runhcs-v1
