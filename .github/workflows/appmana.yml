@@ -25,7 +25,7 @@ jobs:
       - name: CimFS layer and scratch tests
         shell: pwsh
         run: |
-          $out = go test -count=1 -v -run 'TestForkedCimLayerWriter|TestParseUnionTombstones|TestFoldUnionTombstones|TestCimScratch' ./internal/wclayer/cim/ ./pkg/ociwclayer/cim/ 2>&1
+          $out = go test -count=1 -v -run 'TestForkedCimLayerWriter|TestParseUnionTombstones|TestFoldUnionTombstones|TestCimScratch|TestCimMount' ./internal/wclayer/cim/ ./pkg/ociwclayer/cim/ 2>&1
           $code = $LASTEXITCODE
           $out
           if ($code -ne 0) { exit $code }

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Microsoft/go-winio"
 	"github.com/Microsoft/go-winio/pkg/guid"
@@ -55,7 +56,22 @@ func writeBaseCim(t *testing.T, dir, name string, dirs []string, files map[strin
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cimfs.DestroyCim(context.Background(), filepath.Join(dir, name)) })
+	t.Cleanup(func() {
+		_ = cimfs.DestroyCim(context.Background(), filepath.Join(dir, name))
+		// A CIM's files stay open until the last file object on a volume it was
+		// mounted at closes, which the cache manager does some time after the
+		// volume is unmounted.
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			err := os.RemoveAll(dir)
+			if err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("remove CIMs: %v", err)
+				return
+			}
+		}
+	})
 }
 
 func createScratch(t *testing.T, dir string) {
@@ -82,7 +98,8 @@ func mountScratch(t *testing.T, scratch, cimPath, target string, change func(roo
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := ocicim.MountScratch(ctx, scratch, cimPath, target); err != nil {
+	root, err := ocicim.MountScratch(ctx, scratch, cimPath, target)
+	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -90,7 +107,7 @@ func mountScratch(t *testing.T, scratch, cimPath, target string, change func(roo
 			t.Fatal(err)
 		}
 	}()
-	change(target)
+	change(root)
 }
 
 func readFile(t *testing.T, p string) string {
@@ -127,14 +144,24 @@ func writeFiles(t *testing.T, root string, files map[string]string) {
 	}
 }
 
+// removeAll removes each path under root and everything below it, deepest
+// first. os.RemoveAll cannot remove a non-empty directory directly under a
+// \\?\Volume{...}\ root: it opens the parent as \\?\Volume{...}, the volume
+// device rather than its root directory.
 func removeAll(t *testing.T, root string, paths ...string) {
 	t.Helper()
 	for _, p := range paths {
-		if _, err := os.Lstat(filepath.Join(root, p)); err != nil {
+		var all []string
+		if err := filepath.WalkDir(filepath.Join(root, p), func(q string, _ os.DirEntry, err error) error {
+			all = append(all, q)
+			return err
+		}); err != nil {
 			t.Fatalf("remove %s: %v", p, err)
 		}
-		if err := os.RemoveAll(filepath.Join(root, p)); err != nil {
-			t.Fatal(err)
+		for i := len(all) - 1; i >= 0; i-- {
+			if err := os.Remove(all[i]); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }
@@ -328,7 +355,8 @@ func TestCimScratchMountExportImport(t *testing.T) {
 	if err := os.MkdirAll(ro, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := ocicim.MountReadOnly(ctx, layerCim, ro); err != nil {
+	mounted, err := ocicim.MountReadOnly(ctx, layerCim, ro)
+	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -336,8 +364,8 @@ func TestCimScratchMountExportImport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}()
-	checkTree(t, ro, final)
-	if err := os.WriteFile(filepath.Join(ro, "w.txt"), nil, 0o644); err == nil {
+	checkTree(t, mounted, final)
+	if err := os.WriteFile(filepath.Join(mounted, "w.txt"), nil, 0o644); err == nil {
 		t.Error("wrote to a read-only mount")
 	}
 	if err := ocicim.Unmount(ctx, filepath.Join(root, "base")); !errors.Is(err, ocicim.ErrNotCimMount) {
@@ -367,6 +395,96 @@ func TestCimScratchMountAfterContainer(t *testing.T) {
 	mountScratch(t, scratch, baseCim, target, func(r string) { checkTree(t, r, want) })
 	attachLikeShim(t, scratch, baseCim, func(r string) { checkTree(t, r, want) })
 	mountScratch(t, scratch, baseCim, target, func(r string) { checkTree(t, r, want) })
+}
+
+// A mount's root shows the layer contents, its target is a plain directory
+// holding only the mount record, and Unmount removes the record.
+func TestCimMountReturnsRoot(t *testing.T) {
+	if !cimfs.IsCimFSSupported() {
+		t.Skip("CimFS is not supported on this host")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	cimDir := filepath.Join(root, "cim-layers")
+	if err := os.MkdirAll(cimDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	baseCim := filepath.Join(cimDir, "base.cim")
+	writeBaseCim(t, cimDir, "base.cim", []string{`Files`, `Files\Windows`},
+		map[string]string{`Files\Windows\w.txt`: "w", `Files\License.txt`: "l"})
+	scratch := filepath.Join(root, "scratch")
+	createScratch(t, scratch)
+	want := map[string]string{`Windows`: "/", `Windows\w.txt`: "w", `License.txt`: "l"}
+	for name, mount := range map[string]func(target string) (string, error){
+		"scratch":   func(target string) (string, error) { return ocicim.MountScratch(ctx, scratch, baseCim, target) },
+		"read-only": func(target string) (string, error) { return ocicim.MountReadOnly(ctx, baseCim, target) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := filepath.Join(root, "mount-"+name)
+			mounted, err := mount(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fi, err := os.Lstat(mounted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fi.IsDir() {
+				t.Errorf("mounted root %s has mode %v", mounted, fi.Mode())
+			}
+			checkTree(t, mounted, want)
+			if names := listDir(t, target); len(names) != 0 {
+				t.Errorf("mount target holds %v", names)
+			}
+			if err := ocicim.Unmount(ctx, target); err != nil {
+				t.Fatal(err)
+			}
+			if err := ocicim.Unmount(ctx, target); !errors.Is(err, ocicim.ErrNotCimMount) {
+				t.Errorf("second Unmount: %v, want ErrNotCimMount", err)
+			}
+		})
+	}
+}
+
+// Mounting scratch layers and layer CIMs over and over leaves the system
+// running. Bind filter mappings of them crashed Windows Server 2022 within a
+// few dozen mounts.
+func TestCimMountsRepeatedly(t *testing.T) {
+	if !cimfs.IsCimFSSupported() {
+		t.Skip("CimFS is not supported on this host")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	cimDir := filepath.Join(root, "cim-layers")
+	if err := os.MkdirAll(cimDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	baseCim := filepath.Join(cimDir, "base.cim")
+	writeBaseCim(t, cimDir, "base.cim", []string{`Files`, `Files\Windows`},
+		map[string]string{`Files\Windows\w.txt`: "w", `Files\License.txt`: "l"})
+	rw := filepath.Join(root, "rw")
+	ro := filepath.Join(root, "ro")
+	for i := 0; i < 100; i++ {
+		scratch := filepath.Join(root, "scratch")
+		createScratch(t, scratch)
+		mountScratch(t, scratch, baseCim, rw, func(r string) { removeAll(t, r, "License.txt") })
+		mountScratch(t, scratch, baseCim, rw, func(r string) {
+			checkTree(t, r, map[string]string{`Windows`: "/", `Windows\w.txt`: "w"})
+		})
+		if err := os.RemoveAll(scratch); err != nil {
+			t.Fatal(err)
+		}
+		mounted, err := ocicim.MountReadOnly(ctx, baseCim, ro)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, filepath.Join(mounted, "License.txt")); got != "l" {
+			t.Fatalf("read-only mount License.txt = %q", got)
+		}
+		if err := ocicim.Unmount(ctx, ro); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // writeBaseHives creates the registry hives an imported base layer keeps for

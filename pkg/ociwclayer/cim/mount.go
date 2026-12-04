@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
-	"github.com/Microsoft/go-winio/pkg/bindfilter"
 	"github.com/Microsoft/go-winio/pkg/guid"
 	"github.com/Microsoft/hcsshim/computestorage"
 	hcsschema "github.com/Microsoft/hcsshim/internal/hcs/schema2"
@@ -21,7 +21,7 @@ import (
 )
 
 // mountStreamName is the alternate data stream on a mount target that records
-// what MountScratch or MountReadOnly attached, so Unmount can undo it.
+// what MountScratch or MountReadOnly mounted, so Unmount can undo it.
 const mountStreamName = "hcsshim.cim-mount"
 
 type mountRecord struct {
@@ -34,16 +34,22 @@ type mountRecord struct {
 // MountReadOnly did not mount.
 var ErrNotCimMount = errors.New("not a CIM layer mount")
 
-// MountScratch mounts a process-isolated container root at target, the way the
-// runhcs shim mounts one for a container: the forked layer CIM at topCimPath,
-// the scratch layer in scratchPath activated, and UnionFS merging the scratch
-// over the CIM contents.
+// MountScratch mounts a process-isolated container root the way the runhcs
+// shim mounts one for a container: the forked layer CIM at topCimPath, the
+// scratch layer in scratchPath activated, and UnionFS merging the scratch over
+// the CIM contents. It returns the root directory of the mounted volume, a
+// \\?\Volume{...}\ path, and records the mount on the directory target for
+// Unmount.
+//
+// The root is not bound into target: on Windows Server 2022, bind filter
+// mappings that reach UnionFS scratch or CimFS volumes crash or hang the
+// system within tens of mounts.
 //
 // UnionFS records only the paths deleted in its last session on a scratch, and
 // fails to attach again to a scratch without that record. MountScratch and
 // Unmount record every path the scratch hides, so that the scratch can be
 // mounted again, by MountScratch or for a container.
-func MountScratch(ctx context.Context, scratchPath, topCimPath, target string) (err error) {
+func MountScratch(ctx context.Context, scratchPath, topCimPath, target string) (root string, err error) {
 	cleanup := []func() error{}
 	defer func() {
 		if err != nil {
@@ -57,37 +63,39 @@ func MountScratch(ctx context.Context, scratchPath, topCimPath, target string) (
 
 	volume, err := mountCim(topCimPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	cleanup = append(cleanup, func() error { return cimfs.Unmount(volume) })
 
 	if err := wclayer.ActivateLayer(ctx, scratchPath); err != nil {
-		return err
+		return "", err
 	}
 	cleanup = append(cleanup, func() error { return wclayer.DeactivateLayer(ctx, scratchPath) })
 
 	mountPath, err := wclayer.GetLayerMountPath(ctx, scratchPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := cimlayer.WriteUnionState(mountPath, volume); err != nil {
-		return err
+		return "", err
 	}
 	layerData, err := unionLayerData(volume)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := computestorage.AttachOverlayFilter(ctx, mountPath, layerData); err != nil {
-		return err
+		return "", err
 	}
 	cleanup = append(cleanup, func() error { return computestorage.DetachOverlayFilter(ctx, mountPath, hcsschema.UnionFS) })
 
-	return bind(target, mountPath, false, mountRecord{Volume: volume, Scratch: scratchPath, ScratchMount: mountPath}, &cleanup)
+	root = strings.TrimSuffix(mountPath, `\`) + `\`
+	return root, record(target, mountRecord{Volume: volume, Scratch: scratchPath, ScratchMount: mountPath})
 }
 
-// MountReadOnly mounts the contents of the forked layer CIM at cimPath, which
-// hold the merged view of the layer and all of its parents, read-only at target.
-func MountReadOnly(ctx context.Context, cimPath, target string) (err error) {
+// MountReadOnly mounts the forked layer CIM at cimPath, which holds the merged
+// view of the layer and all of its parents, and returns the root of its
+// contents. It records the mount on the directory target for Unmount.
+func MountReadOnly(ctx context.Context, cimPath, target string) (root string, err error) {
 	cleanup := []func() error{}
 	defer func() {
 		if err != nil {
@@ -101,10 +109,11 @@ func MountReadOnly(ctx context.Context, cimPath, target string) (err error) {
 
 	volume, err := mountCim(cimPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	cleanup = append(cleanup, func() error { return cimfs.Unmount(volume) })
-	return bind(target, filepath.Join(volume, "Files"), true, mountRecord{Volume: volume}, &cleanup)
+	root = filepath.Join(volume, "Files") + `\`
+	return root, record(target, mountRecord{Volume: volume})
 }
 
 // Unmount undoes MountScratch or MountReadOnly at target.
@@ -119,9 +128,6 @@ func Unmount(ctx context.Context, target string) error {
 	var r mountRecord
 	if err := json.Unmarshal(b, &r); err != nil {
 		return fmt.Errorf("%s: mount record: %w", target, err)
-	}
-	if err := bindfilter.RemoveFileBinding(target); err != nil {
-		return fmt.Errorf("remove binding %s: %w", target, err)
 	}
 	if r.Scratch != "" {
 		if err := computestorage.DetachOverlayFilter(ctx, r.ScratchMount, hcsschema.UnionFS); err != nil {
@@ -161,15 +167,14 @@ func unionLayerData(volume string) (computestorage.LayerData, error) {
 	}, nil
 }
 
-func bind(target, source string, readOnly bool, r mountRecord, cleanup *[]func() error) error {
-	target = filepath.Clean(target)
-	if err := bindfilter.ApplyFileBinding(target, source, readOnly); err != nil {
-		return fmt.Errorf("bind %s to %s: %w", target, source, err)
-	}
-	*cleanup = append(*cleanup, func() error { return bindfilter.RemoveFileBinding(target) })
+// record stores r on the directory target, creating it if needed.
+func record(target string, r mountRecord) error {
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(target+":"+mountStreamName, b, 0o600)
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Clean(target)+":"+mountStreamName, b, 0o600)
 }
