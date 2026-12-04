@@ -31,14 +31,20 @@ func pickSupported[F any](cimWriterFunc, cimfsFunc F) F {
 }
 
 func CimMountImage(imagePath string, fsName string, flags uint32, volumeID *guid.GUID) error {
+	cimMountMu.Lock()
+	defer cimMountMu.Unlock()
 	return cimfs.CimMountImage(imagePath, fsName, flags, volumeID)
 }
 
 func CimDismountImage(volumeID *guid.GUID) error {
+	cimMountMu.Lock()
+	defer cimMountMu.Unlock()
 	return cimfs.CimDismountImage(volumeID)
 }
 
 func CimCreateImage(imagePath string, oldFSName *uint16, newFSName *uint16, cimFSHandle *types.FsHandle) error {
+	cimImageLifecycleMu.Lock()
+	defer cimImageLifecycleMu.Unlock()
 	return pickSupported(
 		cimwriter.CimCreateImage,
 		cimfs.CimCreateImage,
@@ -46,6 +52,8 @@ func CimCreateImage(imagePath string, oldFSName *uint16, newFSName *uint16, cimF
 }
 
 func CimCreateImage2(imagePath string, flags uint32, oldFSName *uint16, newFSName *uint16, cimFSHandle *types.FsHandle) error {
+	cimImageLifecycleMu.Lock()
+	defer cimImageLifecycleMu.Unlock()
 	return pickSupported(
 		cimwriter.CimCreateImage2,
 		cimfs.CimCreateImage2,
@@ -53,6 +61,8 @@ func CimCreateImage2(imagePath string, flags uint32, oldFSName *uint16, newFSNam
 }
 
 func CimCloseImage(cimFSHandle types.FsHandle) error {
+	cimImageLifecycleMu.Lock()
+	defer cimImageLifecycleMu.Unlock()
 	return pickSupported(
 		cimwriter.CimCloseImage,
 		cimfs.CimCloseImage,
@@ -60,6 +70,8 @@ func CimCloseImage(cimFSHandle types.FsHandle) error {
 }
 
 func CimCommitImage(cimFSHandle types.FsHandle) error {
+	cimImageLifecycleMu.Lock()
+	defer cimImageLifecycleMu.Unlock()
 	return pickSupported(
 		cimwriter.CimCommitImage,
 		cimfs.CimCommitImage,
@@ -123,6 +135,8 @@ func CimAddFsToMergedImage2(cimFSHandle types.FsHandle, path string, flags uint3
 }
 
 func CimMergeMountImage(numCimPaths uint32, backingImagePaths *types.CimFsImagePath, flags uint32, volumeID *guid.GUID) error {
+	cimMountMu.Lock()
+	defer cimMountMu.Unlock()
 	return cimfs.CimMergeMountImage(numCimPaths, backingImagePaths, flags, volumeID)
 }
 
@@ -169,9 +183,13 @@ func CimQueryBlockInfo(blockCimPath string, cimInfoBufferSize uint32, cimInfoBuf
 }
 
 func CimMountVerifiedImage(imagePath string, fsName string, flags uint32, volumeID *guid.GUID, hashSize uint16, hash *byte) error {
+	cimMountMu.Lock()
+	defer cimMountMu.Unlock()
 	return cimfs.CimMountVerifiedImage(imagePath, fsName, flags, volumeID, hashSize, hash)
 }
 
 func CimMergeMountVerifiedImage(numCimPaths uint32, backingImagePaths *types.CimFsImagePath, flags uint32, volumeID *guid.GUID, hashSize uint16, hash *byte) error {
+	cimMountMu.Lock()
+	defer cimMountMu.Unlock()
 	return cimfs.CimMergeMountVerifiedImage(numCimPaths, backingImagePaths, flags, volumeID, hashSize, hash)
 }
