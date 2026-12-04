@@ -89,6 +89,14 @@ func ReadUnionTombstones(root string) ([]UnionTombstone, error) {
 	})
 }
 
+// kind is the tombstone kind the filter records for t.
+func (t UnionTombstone) kind() uint16 {
+	if t.Opaque {
+		return unionTombstoneOpaque
+	}
+	return unionTombstoneDeleted
+}
+
 // WriteUnionState records, in the UnionFS scratch volume mounted at root,
 // every path the scratch hides, so that the filter hides them again and opens
 // the scratch's registry hive deltas the next time it attaches. The filter

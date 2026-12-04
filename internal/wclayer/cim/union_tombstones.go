@@ -28,13 +28,6 @@ type UnionTombstone struct {
 	Opaque bool
 }
 
-func (t UnionTombstone) kind() uint16 {
-	if t.Opaque {
-		return unionTombstoneOpaque
-	}
-	return unionTombstoneDeleted
-}
-
 // parseUnionTombstones decodes a UnionFS tombstone list, which the filter
 // writes for each session in the scratch volume's System Volume Information
 // directory. Each entry is the offset of the next entry (0 for the last), the
