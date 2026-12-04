@@ -3,6 +3,7 @@
 package winapi
 
 import (
+	"runtime"
 	"strings"
 	"sync"
 
@@ -37,9 +38,13 @@ func (l *namedCimLock) init() {
 	l.handle = h
 }
 
+// Lock pins the calling goroutine to its OS thread until Unlock: a Windows
+// mutex is owned by the thread that acquired it and only that thread can
+// release it.
 func (l *namedCimLock) Lock() {
 	l.local.Lock()
 	l.once.Do(l.init)
+	runtime.LockOSThread()
 	if l.handle != 0 {
 		// Both WAIT_OBJECT_0 and WAIT_ABANDONED grant ownership of the mutex.
 		_, _ = windows.WaitForSingleObject(l.handle, windows.INFINITE)
@@ -50,6 +55,7 @@ func (l *namedCimLock) Unlock() {
 	if l.handle != 0 {
 		_ = windows.ReleaseMutex(l.handle)
 	}
+	runtime.UnlockOSThread()
 	l.local.Unlock()
 }
 
