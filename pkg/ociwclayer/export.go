@@ -52,9 +52,16 @@ func ExportLayerToTar(ctx context.Context, w io.Writer, path string, parentLayer
 }
 
 func writeTarFromLayer(ctx context.Context, r wclayer.LayerReader, w io.Writer) error {
+	t := tar.NewWriter(w)
+	if err := writeTarEntriesFromLayer(ctx, r, t); err != nil {
+		return err
+	}
+	return t.Close()
+}
+
+func writeTarEntriesFromLayer(ctx context.Context, r wclayer.LayerReader, t *tar.Writer) error {
 	linkRecords := make(map[[16]byte]string)
 
-	t := tar.NewWriter(w)
 	for {
 		select {
 		case <-ctx.Done():
@@ -106,5 +113,5 @@ func writeTarFromLayer(ctx context.Context, r wclayer.LayerReader, w io.Writer) 
 			}
 		}
 	}
-	return t.Close()
+	return nil
 }
