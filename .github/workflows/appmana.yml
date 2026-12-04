@@ -17,9 +17,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           show-progress: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
+      # os.RemoveAll in AppMana's Go removes directories directly under the
+      # \\?\Volume{...}\ roots CimFS mounts (golang/go#83710).
+      - name: Install AppMana Go
+        shell: bash
+        env:
+          GO_VERSION: go1.27.3-appmana.1
+          GO_SHA256: e3d6fd5ce1afd94d53d6aa2784610e4bb095d6e8e60588081c4d11c9a7e698e2
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$GO_VERSION" -R AppMana/forks-go -p "$GO_VERSION.windows-amd64.zip" -D "$RUNNER_TEMP"
+          echo "$GO_SHA256  $RUNNER_TEMP/$GO_VERSION.windows-amd64.zip" | sha256sum --check --strict
+          unzip -q "$RUNNER_TEMP/$GO_VERSION.windows-amd64.zip" -d "$RUNNER_TEMP/goroot"
+          echo "$RUNNER_TEMP/goroot/go/bin" >>"$GITHUB_PATH"
+          echo GOTOOLCHAIN=local >>"$GITHUB_ENV"
+      - run: go version
       - name: Fork unit tests
         run: go test -count=1 -v -run 'NamedCimLock' ./internal/winapi/
       - name: CimFS layer and scratch tests

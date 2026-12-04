@@ -144,24 +144,14 @@ func writeFiles(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// removeAll removes each path under root and everything below it, deepest
-// first. os.RemoveAll cannot remove a non-empty directory directly under a
-// \\?\Volume{...}\ root: it opens the parent as \\?\Volume{...}, the volume
-// device rather than its root directory.
 func removeAll(t *testing.T, root string, paths ...string) {
 	t.Helper()
 	for _, p := range paths {
-		var all []string
-		if err := filepath.WalkDir(filepath.Join(root, p), func(q string, _ os.DirEntry, err error) error {
-			all = append(all, q)
-			return err
-		}); err != nil {
+		if _, err := os.Lstat(filepath.Join(root, p)); err != nil {
 			t.Fatalf("remove %s: %v", p, err)
 		}
-		for i := len(all) - 1; i >= 0; i-- {
-			if err := os.Remove(all[i]); err != nil {
-				t.Fatal(err)
-			}
+		if err := os.RemoveAll(filepath.Join(root, p)); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -444,6 +434,32 @@ func TestCimMountReturnsRoot(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A non-empty directory a scratch gained in one mount session, directly under
+// the mounted root, is removed in the next and stays removed in the one after.
+func TestCimScratchRemovesTopLevelDirectory(t *testing.T) {
+	if !cimfs.IsCimFSSupported() {
+		t.Skip("CimFS is not supported on this host")
+	}
+	root := t.TempDir()
+	cimDir := filepath.Join(root, "cim-layers")
+	if err := os.MkdirAll(cimDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	baseCim := filepath.Join(cimDir, "base.cim")
+	writeBaseCim(t, cimDir, "base.cim", []string{`Files`, `Files\Windows`},
+		map[string]string{`Files\Windows\w.txt`: "w", `Files\License.txt`: "l"})
+	scratch := filepath.Join(root, "scratch")
+	createScratch(t, scratch)
+	target := filepath.Join(root, "rw")
+	mountScratch(t, scratch, baseCim, target, func(r string) {
+		writeFiles(t, r, map[string]string{`ctx\a\b.txt`: "b", `ctx\c.txt`: "c"})
+	})
+	mountScratch(t, scratch, baseCim, target, func(r string) { removeAll(t, r, "ctx") })
+	mountScratch(t, scratch, baseCim, target, func(r string) {
+		checkTree(t, r, map[string]string{`Windows`: "/", `Windows\w.txt`: "w", `License.txt`: "l"})
+	})
 }
 
 // Mounting scratch layers and layer CIMs over and over leaves the system
