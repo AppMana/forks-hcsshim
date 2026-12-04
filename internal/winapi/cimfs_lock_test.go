@@ -53,8 +53,8 @@ func probeNamedMutex(name string) int {
 
 // A Windows mutex is owned by the OS thread that acquired it, and only that
 // thread can release it. A goroutine that holds the lock across a blocking
-// call can resume on another thread; Unlock must still leave the named mutex
-// free for other processes.
+// system call can resume on another thread; Unlock must still leave the named
+// mutex free for other processes.
 func TestNamedCimLockSurvivesThreadMigration(t *testing.T) {
 	name := fmt.Sprintf(`Local\hcsshim-test-cimfs-lock-%d-%d`, os.Getpid(), time.Now().UnixNano())
 	l := &namedCimLock{name: name}
@@ -78,7 +78,10 @@ func TestNamedCimLockSurvivesThreadMigration(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		l.Lock()
 		before := windows.GetCurrentThreadId()
-		time.Sleep(time.Millisecond)
+		// A blocking system call, like the cimfs.sys calls this lock guards:
+		// its P is handed off while it blocks and, with every P busy, the
+		// goroutine resumes on whichever thread next has a P.
+		_ = windows.SleepEx(20, false)
 		if windows.GetCurrentThreadId() != before {
 			migrations.Add(1)
 		}
