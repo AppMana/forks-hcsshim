@@ -36,6 +36,8 @@ func (e *OpError) Error() string {
 	return s
 }
 
+func (e *OpError) Unwrap() error { return e.Err }
+
 // PathError is the error type returned by most functions in this package.
 type PathError struct {
 	Cim  string
@@ -50,6 +52,8 @@ func (e *PathError) Error() string {
 	s += ": " + e.Err.Error()
 	return s
 }
+
+func (e *PathError) Unwrap() error { return e.Err }
 
 type LinkError struct {
 	Cim string
