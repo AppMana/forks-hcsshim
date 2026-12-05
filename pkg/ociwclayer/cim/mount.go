@@ -76,7 +76,16 @@ func MountScratch(ctx context.Context, scratchPath, topCimPath, target string) (
 	if err != nil {
 		return "", err
 	}
-	if err := cimlayer.WriteUnionState(mountPath, volume); err != nil {
+	// A scratch that was mounted before needs the record of every path it
+	// hides. A fresh one gets none, as under the runhcs shim: writing it would
+	// place the CIM's Windows directory in the scratch ahead of the filter,
+	// and on Windows Server 2025 a rename into a directory below it, before
+	// anything else changed there, then fails with ERROR_FILE_NOT_FOUND.
+	if _, err := os.Stat(filepath.Join(mountPath, cimlayer.UnionStatePath)); err == nil {
+		if err := cimlayer.WriteUnionState(mountPath, volume); err != nil {
+			return "", err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
 	layerData, err := unionLayerData(volume)
