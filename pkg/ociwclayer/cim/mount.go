@@ -129,7 +129,8 @@ func Root(target string) (string, error) {
 	return filepath.Join(r.Volume, "Files") + `\`, nil
 }
 
-// Unmount undoes MountScratch or MountReadOnly at target.
+// Unmount undoes MountScratch or MountReadOnly at target. Volumes of the
+// mount that are gone are left out.
 func Unmount(ctx context.Context, target string) error {
 	target = filepath.Clean(target)
 	r, err := readRecord(target)
@@ -138,19 +139,34 @@ func Unmount(ctx context.Context, target string) error {
 	}
 	if r.Scratch != "" {
 		if err := computestorage.DetachOverlayFilter(ctx, r.ScratchMount, hcsschema.UnionFS); err != nil {
-			return err
-		}
-		if err := cimlayer.WriteUnionState(r.ScratchMount, r.Volume); err != nil {
-			return err
-		}
-		if err := wclayer.DeactivateLayer(ctx, r.Scratch); err != nil {
-			return err
+			if reachable(r.ScratchMount) {
+				return err
+			}
+			log.G(ctx).WithError(err).WithField("scratch", r.Scratch).Info("scratch volume is gone, as after a host restart")
+		} else {
+			if err := cimlayer.WriteUnionState(r.ScratchMount, r.Volume); err != nil {
+				return err
+			}
+			if err := wclayer.DeactivateLayer(ctx, r.Scratch); err != nil {
+				return err
+			}
 		}
 	}
 	if err := cimfs.Unmount(r.Volume); err != nil {
-		return err
+		if reachable(r.Volume) {
+			return err
+		}
+		log.G(ctx).WithError(err).WithField("volume", r.Volume).Info("CIM volume is gone, as after a host restart")
 	}
 	return os.Remove(target + ":" + mountStreamName)
+}
+
+// reachable reports whether the volume at path is still mounted. A host
+// restart takes down every CIM volume and scratch activation, while the mount
+// records on the targets stay.
+func reachable(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func mountCim(cimPath string) (string, error) {
