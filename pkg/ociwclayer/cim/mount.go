@@ -76,13 +76,7 @@ func MountScratch(ctx context.Context, scratchPath, topCimPath, target string) (
 	if err != nil {
 		return "", err
 	}
-	// Only a scratch mounted before has paths to hide; a fresh one starts
-	// without a record, as under the runhcs shim.
-	if _, err := os.Stat(filepath.Join(mountPath, cimlayer.UnionStatePath)); err == nil {
-		if err := cimlayer.WriteUnionState(mountPath, volume); err != nil {
-			return "", err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := cimlayer.WriteUnionState(mountPath, volume); err != nil {
 		return "", err
 	}
 	layerData, err := unionLayerData(volume)
