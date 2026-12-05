@@ -426,8 +426,17 @@ func TestCimMountReturnsRoot(t *testing.T) {
 			if names := listDir(t, target); len(names) != 0 {
 				t.Errorf("mount target holds %v", names)
 			}
+			if r, err := ocicim.Root(target); err != nil || r != mounted {
+				t.Errorf("Root(%s) = %q, %v, want %q", target, r, err, mounted)
+			}
 			if err := ocicim.Unmount(ctx, target); err != nil {
 				t.Fatal(err)
+			}
+			if _, err := os.Stat(mounted); err == nil {
+				t.Errorf("%s is still reachable after Unmount", mounted)
+			}
+			if _, err := ocicim.Root(target); !errors.Is(err, ocicim.ErrNotCimMount) {
+				t.Errorf("Root after Unmount: %v, want ErrNotCimMount", err)
 			}
 			if err := ocicim.Unmount(ctx, target); !errors.Is(err, ocicim.ErrNotCimMount) {
 				t.Errorf("second Unmount: %v, want ErrNotCimMount", err)

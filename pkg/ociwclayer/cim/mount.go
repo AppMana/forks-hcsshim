@@ -116,18 +116,25 @@ func MountReadOnly(ctx context.Context, cimPath, target string) (root string, er
 	return root, record(target, mountRecord{Volume: volume})
 }
 
+// Root returns the root directory that MountScratch or MountReadOnly returned
+// for target, while the mount lasts.
+func Root(target string) (string, error) {
+	r, err := readRecord(target)
+	if err != nil {
+		return "", err
+	}
+	if r.Scratch != "" {
+		return strings.TrimSuffix(r.ScratchMount, `\`) + `\`, nil
+	}
+	return filepath.Join(r.Volume, "Files") + `\`, nil
+}
+
 // Unmount undoes MountScratch or MountReadOnly at target.
 func Unmount(ctx context.Context, target string) error {
 	target = filepath.Clean(target)
-	b, err := os.ReadFile(target + ":" + mountStreamName)
-	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%s: %w", target, ErrNotCimMount)
-	} else if err != nil {
+	r, err := readRecord(target)
+	if err != nil {
 		return err
-	}
-	var r mountRecord
-	if err := json.Unmarshal(b, &r); err != nil {
-		return fmt.Errorf("%s: mount record: %w", target, err)
 	}
 	if r.Scratch != "" {
 		if err := computestorage.DetachOverlayFilter(ctx, r.ScratchMount, hcsschema.UnionFS); err != nil {
@@ -165,6 +172,21 @@ func unionLayerData(volume string) (computestorage.LayerData, error) {
 		FilterType: hcsschema.UnionFS,
 		Layers:     []hcsschema.Layer{{Id: id, Path: filepath.Join(volume, "Files")}},
 	}, nil
+}
+
+func readRecord(target string) (mountRecord, error) {
+	var r mountRecord
+	target = filepath.Clean(target)
+	b, err := os.ReadFile(target + ":" + mountStreamName)
+	if errors.Is(err, os.ErrNotExist) {
+		return r, fmt.Errorf("%s: %w", target, ErrNotCimMount)
+	} else if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return r, fmt.Errorf("%s: mount record: %w", target, err)
+	}
+	return r, nil
 }
 
 // record stores r on the directory target, creating it if needed.
