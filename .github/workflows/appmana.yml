@@ -22,8 +22,8 @@ jobs:
       - name: Install AppMana Go
         shell: bash
         env:
-          GO_VERSION: go1.27.3-appmana.1
-          GO_SHA256: e3d6fd5ce1afd94d53d6aa2784610e4bb095d6e8e60588081c4d11c9a7e698e2
+          GO_VERSION: go1.27.4-appmana.1
+          GO_SHA256: 5d14175f531b02bb43a81d3c92e10b14629fbbf8bb0af64b31afee80c1cec18a
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
