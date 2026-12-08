@@ -45,11 +45,18 @@ type dirInfo struct {
 	fileInfo winio.FileBasicInfo
 }
 
-// NewLayerWriter makes the scratch VHDX of layerPath over parentLayerPaths,
-// highest first, and attaches it for writing.
+// NewLayerWriter attaches the scratch VHDX of layerPath over
+// parentLayerPaths, highest first, for writing, and makes it first if
+// layerPath has none.
 func NewLayerWriter(ctx context.Context, layerPath string, parentLayerPaths []string) (_ *LayerWriter, err error) {
-	if err := CreateScratch(ctx, layerPath, parentLayerPaths, 0); err != nil {
+	ok, err := exists(ScratchVHDX(layerPath))
+	if err != nil {
 		return nil, err
+	}
+	if !ok {
+		if err := CreateScratch(ctx, layerPath, parentLayerPaths, 0); err != nil {
+			return nil, err
+		}
 	}
 	w := &LayerWriter{ctx: ctx, layerPath: layerPath, parentLayerPaths: parentLayerPaths}
 	defer func() {

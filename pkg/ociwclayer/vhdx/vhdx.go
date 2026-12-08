@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -39,7 +38,8 @@ const (
 )
 
 // ImportLayerFromTar extracts the OCI layer tar stream r as the layer at
-// layerPath over parentLayerPaths, highest first, and commits it: afterwards
+// layerPath over parentLayerPaths, highest first, into the scratch layerPath
+// holds, or a new one, and commits it: afterwards
 // layerPath holds the layer's read-only VHDX and no scratch. The caller must
 // hold the backup, restore and security privileges. It returns the total
 // size of the layer's files, in bytes.
@@ -53,7 +53,6 @@ func ImportLayerFromTar(ctx context.Context, r io.Reader, layerPath string, pare
 		err = cErr
 	}
 	if err != nil {
-		os.Remove(filepath.Join(layerPath, ScratchVHDXName))
 		return 0, err
 	}
 	return n, nil

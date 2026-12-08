@@ -319,9 +319,6 @@ func TestVHDXCommitScratch(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeHive(t, v+`WcSandboxState\Hives\Software_Delta`, `Bench\container`)
-		if err := os.WriteFile(v+`WcSandboxState\initialized`, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
 	}()
 
 	if err := CommitScratch(ctx, s, []string{l1}); err != nil {
