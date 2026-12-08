@@ -43,5 +43,14 @@ jobs:
           $out
           if ($code -ne 0) { exit $code }
           if ($out -match '--- SKIP') { throw 'CimFS tests were skipped on this runner' }
+      - name: VHDX layer tests
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $out = go test -count=1 -v -run 'TestVHDX' ./pkg/ociwclayer/vhdx/ 2>&1
+          $code = $LASTEXITCODE
+          $out
+          if ($code -ne 0) { exit $code }
+          if ($out -match '--- SKIP') { throw 'VHDX layer tests were skipped on this runner' }
       - name: Build the shim
         run: go build -trimpath -o containerd-shim-runhcs-v1.exe ./cmd/containerd-shim-runhcs-v1
