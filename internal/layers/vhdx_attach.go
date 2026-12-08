@@ -78,7 +78,9 @@ func (s *hostSemaphore) acquire(ctx context.Context) (func(), error) {
 }
 
 // vhdxAttachSlots is how many vhdx scratches the host activates and
-// prepares at once, across every shim.
+// prepares at once, across every shim. Of 256 containers started at once
+// over one chain, 8 at a time was the only bound with no failures on both
+// Windows Server 2022 and 2025; unbounded attaches stalled on 2025.
 const vhdxAttachSlots = 8
 
 var vhdxAttach = &hostSemaphore{name: `Global\hcsshim-vhdx-attach`, slots: vhdxAttachSlots}

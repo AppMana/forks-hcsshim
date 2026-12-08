@@ -483,6 +483,11 @@ func (l *wcowVHDXLayers) wcifsLayers() *wcowWCIFSLayers {
 
 // mountProcessIsolatedVHDXLayers activates the scratch and puts WCIFS over it
 // with the top layer directory.
-func mountProcessIsolatedVHDXLayers(ctx context.Context, l *wcowVHDXLayers) (*MountedWCOWLayers, resources.ResourceCloser, error) {
+func mountProcessIsolatedVHDXLayers(ctx context.Context, l *wcowVHDXLayers) (_ *MountedWCOWLayers, _ resources.ResourceCloser, err error) {
+	release, err := vhdxAttach.acquire(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wait to attach %s: %w", l.scratchLayerPath, err)
+	}
+	defer release()
 	return mountProcessIsolatedWCIFSLayers(ctx, l.wcifsLayers())
 }
