@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,6 +69,28 @@ func writeHive(t *testing.T, path, key string) {
 }
 
 // hiveHasKey reports whether the hive at path holds key.
+// writeSandboxHive writes a hive into a scratch volume's WcSandboxState as
+// HCS does, over any hive HCS put there and through the ACL HCS gives the
+// directory, with backup semantics.
+func writeSandboxHive(t *testing.T, path, key string) {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), filepath.Base(path))
+	writeHive(t, src, key)
+	in, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := winio.OpenForBackup(path, windows.GENERIC_WRITE, 0, windows.CREATE_ALWAYS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func hiveHasKey(t *testing.T, path, key string) bool {
 	t.Helper()
 	var h winapi.ORHKey
@@ -318,7 +341,7 @@ func TestVHDXCommitScratch(t *testing.T) {
 		if err := os.MkdirAll(v+`WcSandboxState\Hives`, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writeHive(t, v+`WcSandboxState\Hives\Software_Delta`, `Bench\container`)
+		writeSandboxHive(t, v+`WcSandboxState\Hives\Software_Delta`, `Bench\container`)
 	}()
 
 	if err := CommitScratch(ctx, s, []string{l1}); err != nil {
@@ -328,6 +351,9 @@ func TestVHDXCommitScratch(t *testing.T) {
 	if !hiveHasKey(t, filepath.Join(s, "Hives", "SOFTWARE_BASE"), `Bench\container`) {
 		t.Error("the committed layer's SOFTWARE_BASE lacks the container's registry change")
 	}
+	if !hiveHasKey(t, filepath.Join(s, "Hives", "SOFTWARE_DELTA"), `Bench\container`) {
+		t.Error("the committed layer does not keep the container's registry change as its SOFTWARE_DELTA")
+	}
 
 	v := mountScratch(t, filepath.Join(root, "s2"), []string{s, l1})
 	if got, _ := readFile(t, v+"written.txt"); got != "w" {
@@ -335,6 +361,46 @@ func TestVHDXCommitScratch(t *testing.T) {
 	}
 	if _, err := os.Stat(v + "WcSandboxState"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("WcSandboxState reached the committed layer: %v", err)
+	}
+}
+
+// TestVHDXCommitScratchWithoutHives commits scratches over a chain of
+// layers that hold no registry hives, as images that are not Windows images
+// do: no layer of the chain gets hives.
+func TestVHDXCommitScratchWithoutHives(t *testing.T) {
+	requirePrivileges(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	var parents []string
+	for i, name := range []string{"1", "2", "3"} {
+		l := filepath.Join(root, name)
+		if err := CreateScratch(ctx, l, parents, 0); err != nil {
+			t.Fatal(err)
+		}
+		v := activate(t, l)
+		if err := os.WriteFile(filepath.Join(v, name+".txt"), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := wclayer.DeactivateLayer(ctx, l); err != nil {
+			t.Fatal(err)
+		}
+		if err := CommitScratch(ctx, l, parents); err != nil {
+			t.Fatalf("commit layer %d: %v", i+1, err)
+		}
+		entries, err := os.ReadDir(filepath.Join(l, "Hives"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("layer %d has hives %v", i+1, entries)
+		}
+		parents = append([]string{l}, parents...)
+	}
+	v := mountScratch(t, filepath.Join(root, "s"), parents)
+	for _, name := range []string{"1", "2", "3"} {
+		if got, _ := readFile(t, v+name+".txt"); got != name {
+			t.Errorf("%s.txt = %q", name, got)
+		}
 	}
 }
 
