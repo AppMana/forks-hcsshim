@@ -64,60 +64,15 @@ type wcowVHDXLayers struct {
 	layerPaths []string
 }
 
-// Represents a single forked CIM based layer. In case of a CimFS layer, most of the layer
-// files are stored inside the CIM. However, some files (like registry hives) are still
-// stored in the layer directory.
-type forkedCIMLayer struct {
-	// Path to the layer directory
-	layerPath string
-	// Path to the layer CIM
-	cimPath string
-}
-
-// Represents CIM layers where each layer CIM is forked from its parent layer
-// CIM. Currently can only be used for process isolated containers.
-type wcowForkedCIMLayers struct {
-	scratchLayerData
-	// layer paths in order [layerN (top-most), layerN-1,..layer0 (base)]
-	layers []forkedCIMLayer
-}
-
 // Represents CIM layers where each layer is stored in a block device or in a single file
-// and multiple such layer CIMs are merged before mounting them. Currently can only be
-// used for process isolated containers.
+// and multiple such layer CIMs are merged before mounting them. Only hyperv isolated
+// containers, which mount them in the UVM, can use them.
 type wcowBlockCIMLayers struct {
 	scratchLayerData
 	// parent layers in order [layerN (top-most), layerN-1,..layer0 (base)]
 	parentLayers []*cimfs.BlockCIM
 	// a merged layer is prepared by combining all parent layers
 	mergedLayer *cimfs.BlockCIM
-}
-
-func parseForkedCimMount(m *types.Mount) (*wcowForkedCIMLayers, error) {
-	parentLayerPaths, err := getOptionAsArray(m, parentLayerPathsFlag)
-	if err != nil {
-		return nil, err
-	}
-	parentCimPaths, err := getOptionAsArray(m, parentLayerCimPathsFlag)
-	if err != nil {
-		return nil, err
-	}
-	if len(parentLayerPaths) != len(parentCimPaths) {
-		return nil, fmt.Errorf("invalid mount, number of parent layer paths & cim paths should be same")
-	}
-	forkedCimLayers := []forkedCIMLayer{}
-	for i := 0; i < len(parentCimPaths); i++ {
-		forkedCimLayers = append(forkedCimLayers, forkedCIMLayer{
-			layerPath: parentLayerPaths[i],
-			cimPath:   parentCimPaths[i],
-		})
-	}
-	return &wcowForkedCIMLayers{
-		scratchLayerData: scratchLayerData{
-			scratchLayerPath: m.Source,
-		},
-		layers: forkedCimLayers,
-	}, nil
 }
 
 // TODO(ambarve): The code to parse a mount type should be in a separate package/module
@@ -233,8 +188,6 @@ func ParseWCOWLayers(rootfs []*types.Mount, layerFolders []string) (WCOWLayers, 
 			},
 			layerPaths: parentLayers,
 		}, nil
-	case forkedCIMMountType:
-		return parseForkedCimMount(m)
 	case blockCIMMountType:
 		return parseBlockCIMMount(m)
 	default:

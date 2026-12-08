@@ -75,12 +75,11 @@ const (
 	// parent layer CIMs
 	parentLayerCimPathsFlag = "parentCimPaths="
 
-	legacyMountType    string = "windows-layer"
-	vhdxMountType      string = "vhdx"
-	forkedCIMMountType string = "CimFS"
-	blockCIMMountType  string = "BlockCIM"
-	blockCIMTypeFlag   string = "blockCIMType="
-	mergedCIMPathFlag  string = "mergedCIMPath="
+	legacyMountType   string = "windows-layer"
+	vhdxMountType     string = "vhdx"
+	blockCIMMountType string = "BlockCIM"
+	blockCIMTypeFlag  string = "blockCIMType="
+	mergedCIMPathFlag string = "mergedCIMPath="
 )
 
 // getOptionAsArray finds if there is an option which has the given prefix and if such an

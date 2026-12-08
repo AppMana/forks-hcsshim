@@ -12,10 +12,8 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
-	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/sys/windows"
 
-	"github.com/Microsoft/hcsshim/computestorage"
 	hcsschema "github.com/Microsoft/hcsshim/internal/hcs/schema2"
 	"github.com/Microsoft/hcsshim/internal/hcserror"
 	"github.com/Microsoft/hcsshim/internal/log"
@@ -39,14 +37,9 @@ func MountWCOWLayers(ctx context.Context, containerID string, vm *uvm.UtilityVM,
 			return mountProcessIsolatedVHDXLayers(ctx, l)
 		}
 		return nil, nil, fmt.Errorf("hyperv isolated containers aren't supported with vhdx layers")
-	case *wcowForkedCIMLayers:
-		if vm == nil {
-			return mountProcessIsolatedForkedCimLayers(ctx, containerID, l)
-		}
-		return nil, nil, fmt.Errorf("hyperv isolated containers aren't supported with forked cim layers")
 	case *wcowBlockCIMLayers:
 		if vm == nil {
-			return mountProcessIsolatedBlockCIMLayers(ctx, containerID, l)
+			return nil, nil, fmt.Errorf("process isolated containers aren't supported with block CIM layers")
 		}
 		return mountHypervIsolatedBlockCIMLayers(ctx, l, vm, containerID)
 	default:
@@ -77,7 +70,7 @@ func MakeMountedWCOWLayers(ctx context.Context, wl WCOWLayers, mountPath string)
 		}, nil
 	case *wcowVHDXLayers:
 		return MakeMountedWCOWLayers(ctx, l.wcifsLayers(), mountPath)
-	case *wcowForkedCIMLayers, *wcowBlockCIMLayers:
+	case *wcowBlockCIMLayers:
 		layerID, err := cimlayer.LayerID(mountPath)
 		if err != nil {
 			return nil, err
@@ -111,7 +104,7 @@ type MountedWCOWLayers struct {
 	RootFS string
 	// mounted read-only layer paths are required in the container doc that we send to HCS.
 	// In case of WCIFS based layers these would be layer directory paths, however, in case
-	// of CimFS layers this would a single volume path at which the CIM is mounted.
+	// of block CIM layers in a UVM this would a single volume path at which the CIM is mounted.
 	MountedLayerPaths []MountedWCOWLayer
 }
 
@@ -221,157 +214,6 @@ func mountProcessIsolatedWCIFSLayers(ctx context.Context, l *wcowWCIFSLayers) (_
 		}, &wcowHostWCIFSLayerCloser{
 			scratchLayerData: l.scratchLayerData,
 		}, nil
-}
-
-// Handles the common processing for mounting all 3 types of cimfs layers. This involves
-// mounting the scratch, attaching the filter and preparing the return values.
-// `volume` is the path to the volume at which read only layer CIMs are mounted.
-func mountProcessIsolatedCimLayersCommon(ctx context.Context, containerID string, volume string, s *scratchLayerData) (_ *MountedWCOWLayers, _ resources.ResourceCloser, err error) {
-	ctx, span := ot.StartSpan(ctx, "mountProcessIsolatedCimLayersCommon")
-	defer func() {
-		ot.SetSpanStatus(span, err)
-		span.End()
-	}()
-	span.SetAttributes(
-		attribute.String("scratch path", s.scratchLayerPath),
-		attribute.String("mounted CIM volume", volume))
-
-	rcl := &resources.ResourceCloserList{}
-	defer func() {
-		if err != nil {
-			if rErr := rcl.Release(ctx); rErr != nil {
-				log.G(ctx).WithError(err).Warnf("mount process isolated cim layers common, undo failed with: %s", rErr)
-			}
-		}
-	}()
-
-	if err = wclayer.ActivateLayer(ctx, s.scratchLayerPath); err != nil {
-		return nil, nil, err
-	}
-	rcl.AddFunc(func(uCtx context.Context) error {
-		return wclayer.DeactivateLayer(uCtx, s.scratchLayerPath)
-	})
-
-	mountPath, err := wclayer.GetLayerMountPath(ctx, s.scratchLayerPath)
-	if err != nil {
-		return nil, nil, err
-	}
-	log.G(ctx).WithFields(logrus.Fields{
-		"scratch":      s.scratchLayerPath,
-		"mounted path": mountPath,
-	}).Debug("scratch activated")
-
-	layerID, err := cimlayer.LayerID(volume)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	layerData := computestorage.LayerData{
-		FilterType: hcsschema.UnionFS,
-		// Container filesystem contents are under a directory named "Files" inside the mounted cim.
-		// UnionFS needs this path, so append "Files" to the layer path before passing it on.
-		Layers: []hcsschema.Layer{
-			{
-				Id:   layerID,
-				Path: filepath.Join(volume, "Files"),
-			},
-		},
-	}
-
-	if err = computestorage.AttachOverlayFilter(ctx, mountPath, layerData); err != nil {
-		return nil, nil, err
-	}
-	rcl.AddFunc(func(uCtx context.Context) error {
-		return computestorage.DetachOverlayFilter(uCtx, mountPath, hcsschema.UnionFS)
-	})
-
-	log.G(ctx).WithField("layer data", layerData).Debug("unionFS filter attached")
-
-	return &MountedWCOWLayers{
-		RootFS: mountPath,
-		MountedLayerPaths: []MountedWCOWLayer{{
-			LayerID:     layerID,
-			MountedPath: volume,
-		}},
-	}, rcl, nil
-}
-
-func mountProcessIsolatedForkedCimLayers(ctx context.Context, containerID string, l *wcowForkedCIMLayers) (_ *MountedWCOWLayers, _ resources.ResourceCloser, err error) {
-	ctx, span := ot.StartSpan(ctx, "mountProcessIsolatedForkedCimLayers")
-	defer func() {
-		ot.SetSpanStatus(span, err)
-		span.End()
-	}()
-
-	rcl := &resources.ResourceCloserList{}
-	defer func() {
-		if err != nil {
-			if rErr := rcl.Release(ctx); rErr != nil {
-				log.G(ctx).WithError(err).Warnf("mount process isolated forked CIM layers, undo failed with: %s", rErr)
-			}
-		}
-	}()
-
-	volume, err := cimlayer.MountForkedCimLayer(ctx, l.layers[0].cimPath, containerID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("mount forked layer cim: %w", err)
-	}
-	rcl.AddFunc(func(uCtx context.Context) error {
-		return cimlayer.UnmountCimLayer(uCtx, volume)
-	})
-
-	mountedLayers, closer, err := mountProcessIsolatedCimLayersCommon(ctx, containerID, volume, &l.scratchLayerData)
-	if err != nil {
-		return nil, nil, err
-	}
-	return mountedLayers, rcl.Add(closer), nil
-}
-
-func mountProcessIsolatedBlockCIMLayers(ctx context.Context, containerID string, l *wcowBlockCIMLayers) (_ *MountedWCOWLayers, _ resources.ResourceCloser, err error) {
-	ctx, span := ot.StartSpan(ctx, "mountProcessIsolatedBlockCIMLayers")
-	defer func() {
-		ot.SetSpanStatus(span, err)
-		span.End()
-	}()
-
-	var volume string
-
-	rcl := &resources.ResourceCloserList{}
-	defer func() {
-		if err != nil {
-			if rErr := rcl.Release(ctx); rErr != nil {
-				log.G(ctx).WithError(err).Warnf("mount process isolated forked CIM layers, undo failed with: %s", rErr)
-			}
-		}
-	}()
-
-	log.G(ctx).WithFields(logrus.Fields{
-		"scratch":       l.scratchLayerPath,
-		"merged layer":  l.mergedLayer,
-		"parent layers": l.parentLayers,
-	}).Debug("mounting process isolated block CIM layers")
-
-	if len(l.parentLayers) > 1 {
-		volume, err = cimlayer.MergeMountBlockCIMLayer(ctx, l.mergedLayer, l.parentLayers, containerID)
-	} else {
-		volume, err = cimlayer.MountBlockCIMLayer(ctx, l.parentLayers[0], containerID)
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("mount block CIM layers: %w", err)
-	}
-	rcl.AddFunc(func(uCtx context.Context) error {
-		return cimlayer.UnmountCimLayer(uCtx, volume)
-	})
-
-	log.G(ctx).WithField("volume", volume).Debug("mounted blockCIM layers for process isolated container")
-
-	mountedLayers, layerCloser, err := mountProcessIsolatedCimLayersCommon(ctx, containerID, volume, &l.scratchLayerData)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed mount CIM layers common: %w", err)
-	}
-	rcl.Add(layerCloser)
-
-	return mountedLayers, rcl, nil
 }
 
 type wcowIsolatedWCIFSLayerCloser struct {
