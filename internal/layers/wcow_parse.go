@@ -53,6 +53,17 @@ type wcowWCIFSLayers struct {
 	layerPaths []string
 }
 
+// wcowVHDXLayers is a scratch whose VHDX is a child of the top layer's VHDX
+// in a chain of differencing VHDXs, so its volume holds the whole image. Each
+// layer directory holds the registry hives merged up to that layer, the
+// layout file and an empty Files, so the top one is the only layer WCIFS
+// needs over the scratch. Only process isolated containers can use them.
+type wcowVHDXLayers struct {
+	scratchLayerData
+	// layer directories in order [layerN (top-most), layerN-1,..layer0 (base)]
+	layerPaths []string
+}
+
 // Represents a single forked CIM based layer. In case of a CimFS layer, most of the layer
 // files are stored inside the CIM. However, some files (like registry hives) are still
 // stored in the layer directory.
@@ -203,6 +214,20 @@ func ParseWCOWLayers(rootfs []*types.Mount, layerFolders []string) (WCOWLayers, 
 			return nil, err
 		}
 		return &wcowWCIFSLayers{
+			scratchLayerData: scratchLayerData{
+				scratchLayerPath: m.Source,
+			},
+			layerPaths: parentLayers,
+		}, nil
+	case vhdxMountType:
+		parentLayers, err := getOptionAsArray(m, parentLayerPathsFlag)
+		if err != nil {
+			return nil, err
+		}
+		if len(parentLayers) == 0 {
+			return nil, fmt.Errorf("vhdx mount %s has no parent layers", m.Source)
+		}
+		return &wcowVHDXLayers{
 			scratchLayerData: scratchLayerData{
 				scratchLayerPath: m.Source,
 			},

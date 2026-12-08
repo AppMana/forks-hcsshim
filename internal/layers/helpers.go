@@ -76,6 +76,7 @@ const (
 	parentLayerCimPathsFlag = "parentCimPaths="
 
 	legacyMountType    string = "windows-layer"
+	vhdxMountType      string = "vhdx"
 	forkedCIMMountType string = "CimFS"
 	blockCIMMountType  string = "BlockCIM"
 	blockCIMTypeFlag   string = "blockCIMType="

@@ -34,6 +34,11 @@ func MountWCOWLayers(ctx context.Context, containerID string, vm *uvm.UtilityVM,
 			return mountProcessIsolatedWCIFSLayers(ctx, l)
 		}
 		return mountHypervIsolatedWCIFSLayers(ctx, l, vm)
+	case *wcowVHDXLayers:
+		if vm == nil {
+			return mountProcessIsolatedVHDXLayers(ctx, l)
+		}
+		return nil, nil, fmt.Errorf("hyperv isolated containers aren't supported with vhdx layers")
 	case *wcowForkedCIMLayers:
 		if vm == nil {
 			return mountProcessIsolatedForkedCimLayers(ctx, containerID, l)
@@ -70,6 +75,8 @@ func MakeMountedWCOWLayers(ctx context.Context, wl WCOWLayers, mountPath string)
 			RootFS:            mountPath,
 			MountedLayerPaths: layersWithID,
 		}, nil
+	case *wcowVHDXLayers:
+		return MakeMountedWCOWLayers(ctx, l.wcifsLayers(), mountPath)
 	case *wcowForkedCIMLayers, *wcowBlockCIMLayers:
 		layerID, err := cimlayer.LayerID(mountPath)
 		if err != nil {
@@ -620,4 +627,20 @@ func RemoveSandboxMountPoint(ctx context.Context, hostPath string) error {
 		return errors.Wrapf(err, "failed to remove sandbox mounted folder path %q", hostPath)
 	}
 	return nil
+}
+
+// wcifsLayers is the WCIFS mount of a vhdx scratch: the scratch volume holds
+// the image whole, so the one layer under WCIFS is the top layer directory,
+// which holds the hives merged up to it and an empty Files.
+func (l *wcowVHDXLayers) wcifsLayers() *wcowWCIFSLayers {
+	return &wcowWCIFSLayers{
+		scratchLayerData: l.scratchLayerData,
+		layerPaths:       l.layerPaths[:1],
+	}
+}
+
+// mountProcessIsolatedVHDXLayers activates the scratch and puts WCIFS over it
+// with the top layer directory.
+func mountProcessIsolatedVHDXLayers(ctx context.Context, l *wcowVHDXLayers) (*MountedWCOWLayers, resources.ResourceCloser, error) {
+	return mountProcessIsolatedWCIFSLayers(ctx, l.wcifsLayers())
 }
