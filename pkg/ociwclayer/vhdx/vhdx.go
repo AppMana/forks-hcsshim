@@ -22,6 +22,7 @@ import (
 	"github.com/Microsoft/go-winio"
 	"github.com/Microsoft/go-winio/backuptar"
 
+	"github.com/Microsoft/hcsshim/internal/wclayer"
 	"github.com/Microsoft/hcsshim/internal/wclayer/vhdx"
 )
 
@@ -34,7 +35,7 @@ const (
 	// scratch asks for more.
 	DefaultSizeInBytes = vhdx.DefaultSizeInBytes
 
-	whiteoutPrefix = ".wh."
+	whiteoutPrefix = wclayer.WhiteoutPrefix
 )
 
 // ImportLayerFromTar extracts the OCI layer tar stream r as the layer at
@@ -124,6 +125,19 @@ func CommitScratch(ctx context.Context, scratchPath string, parentLayerPaths []s
 // lowerRoot, the volume of a layer's parent, and upperRoot, the volume of a
 // scratch or layer over that parent at upperLayerPath. An empty lowerRoot
 // writes all of upperRoot. The caller must hold the backup privilege.
-func WriteLayerDiff(ctx context.Context, w io.Writer, upperRoot, lowerRoot, upperLayerPath string) error {
-	return errors.New("not implemented")
+func WriteLayerDiff(ctx context.Context, w io.Writer, upperRoot, lowerRoot, upperLayerPath string) (err error) {
+	r, err := vhdx.NewDiffReader(upperRoot, lowerRoot, upperLayerPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cErr := r.Close(); err == nil {
+			err = cErr
+		}
+	}()
+	t := tar.NewWriter(w)
+	if err := wclayer.WriteTarEntries(ctx, r, t); err != nil {
+		return err
+	}
+	return t.Close()
 }
