@@ -119,3 +119,11 @@ func CreateScratch(ctx context.Context, scratchPath string, parentLayerPaths []s
 func CommitScratch(ctx context.Context, scratchPath string, parentLayerPaths []string) error {
 	return vhdx.CommitScratch(ctx, scratchPath, parentLayerPaths)
 }
+
+// WriteLayerDiff writes the OCI layer tar stream of the changes between
+// lowerRoot, the volume of a layer's parent, and upperRoot, the volume of a
+// scratch or layer over that parent at upperLayerPath. An empty lowerRoot
+// writes all of upperRoot. The caller must hold the backup privilege.
+func WriteLayerDiff(ctx context.Context, w io.Writer, upperRoot, lowerRoot, upperLayerPath string) error {
+	return errors.New("not implemented")
+}

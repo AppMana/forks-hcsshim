@@ -404,6 +404,92 @@ func TestVHDXCommitScratchWithoutHives(t *testing.T) {
 	}
 }
 
+// TestVHDXWriteLayerDiff writes the changes a container made in a scratch
+// over a layer as a layer tar, and imports the tar over the same layer:
+// added, replaced, linked and deleted files and directories, and the
+// container's registry changes, come through, and unchanged files and the
+// volume's own state do not reach the tar.
+func TestVHDXWriteLayerDiff(t *testing.T) {
+	requirePrivileges(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	l1 := filepath.Join(root, "1")
+	importLayer(t, l1, nil, baseEntries())
+
+	lo := mountScratch(t, filepath.Join(root, "lo"), []string{l1})
+	up := filepath.Join(root, "up")
+	if err := CreateScratch(ctx, up, []string{l1}, 0); err != nil {
+		t.Fatal(err)
+	}
+	v := activate(t, up)
+	for name, data := range map[string]string{"a.txt": "a2", "new.txt": "new", `newdir\x.txt`: "x"} {
+		if err := os.MkdirAll(filepath.Dir(v+name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(v+name, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(v+"new.txt", v+"new-link.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(v + "keep.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(v+`WcSandboxState\Hives`, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeSandboxHive(t, v+`WcSandboxState\Hives\Software_Delta`, `Bench\diff`)
+
+	var b bytes.Buffer
+	if err := WriteLayerDiff(ctx, &b, v, lo, up); err != nil {
+		t.Fatalf("write the diff: %v", err)
+	}
+	names := map[string]*tar.Header{}
+	tr := tar.NewReader(bytes.NewReader(b.Bytes()))
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		names[strings.TrimSuffix(h.Name, "/")] = h
+	}
+	for _, n := range []string{"Files/a.txt", "Files/new.txt", "Files/newdir", "Files/newdir/x.txt", "Files/.wh.keep.txt", "Hives/SOFTWARE_DELTA"} {
+		if names[n] == nil {
+			t.Errorf("the diff lacks %s", n)
+		}
+	}
+	if h := names["Files/new-link.txt"]; h == nil || h.Typeflag != tar.TypeLink {
+		t.Errorf("new-link.txt is not a hard link in the diff: %+v", h)
+	}
+	for n := range names {
+		if strings.HasPrefix(n, "Files/dir") || strings.HasPrefix(n, "Files/Windows") || strings.Contains(n, "WcSandboxState") || strings.Contains(n, "System Volume Information") {
+			t.Errorf("the diff holds %s", n)
+		}
+	}
+
+	l2 := filepath.Join(root, "2")
+	if _, err := ImportLayerFromTar(ctx, bytes.NewReader(b.Bytes()), l2, []string{l1}); err != nil {
+		t.Fatalf("import the diff: %v", err)
+	}
+	checkLayerDir(t, l2)
+	if !hiveHasKey(t, filepath.Join(l2, "Hives", "SOFTWARE_BASE"), `Bench\diff`) {
+		t.Error("the imported diff's SOFTWARE_BASE lacks the container's registry change")
+	}
+	s := mountScratch(t, filepath.Join(root, "s"), []string{l2, l1})
+	for name, want := range map[string]string{"a.txt": "a2", "new.txt": "new", "new-link.txt": "new", `newdir\x.txt`: "x", `dir\c.txt`: "c1"} {
+		if got, ok := readFile(t, s+name); !ok || got != want {
+			t.Errorf("%s = %q (present %v), want %q", name, got, ok, want)
+		}
+	}
+	if _, ok := readFile(t, s+"keep.txt"); ok {
+		t.Error("keep.txt survived the diff")
+	}
+}
+
 // TestVHDXScratchSize expands a scratch over a layer to the size asked for.
 func TestVHDXScratchSize(t *testing.T) {
 	requirePrivileges(t)
