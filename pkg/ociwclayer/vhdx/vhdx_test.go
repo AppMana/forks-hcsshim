@@ -457,13 +457,17 @@ func TestVHDXWriteLayerDiff(t *testing.T) {
 		}
 		names[strings.TrimSuffix(h.Name, "/")] = h
 	}
-	for _, n := range []string{"Files/a.txt", "Files/new.txt", "Files/newdir", "Files/newdir/x.txt", "Files/.wh.keep.txt", "Hives/SOFTWARE_DELTA"} {
+	for _, n := range []string{"Files/a.txt", "Files/newdir", "Files/newdir/x.txt", "Files/.wh.keep.txt", "Hives/SOFTWARE_DELTA"} {
 		if names[n] == nil {
 			t.Errorf("the diff lacks %s", n)
 		}
 	}
-	if h := names["Files/new-link.txt"]; h == nil || h.Typeflag != tar.TypeLink {
-		t.Errorf("new-link.txt is not a hard link in the diff: %+v", h)
+	// The diff writes whichever name of the linked file it reaches first as
+	// the file, and the other as a link to it.
+	a, l := names["Files/new.txt"], names["Files/new-link.txt"]
+	if a == nil || l == nil || (a.Typeflag == tar.TypeLink) == (l.Typeflag == tar.TypeLink) ||
+		(a.Typeflag == tar.TypeLink && a.Linkname != "Files/new-link.txt") || (l.Typeflag == tar.TypeLink && l.Linkname != "Files/new.txt") {
+		t.Errorf("new.txt and new-link.txt are not one file and a hard link to it: %+v, %+v", a, l)
 	}
 	for n := range names {
 		if strings.HasPrefix(n, "Files/dir") || strings.HasPrefix(n, "Files/Windows") || strings.Contains(n, "WcSandboxState") || strings.Contains(n, "System Volume Information") {
