@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,8 +196,8 @@ func (w *LayerWriter) AddLink(name, target string) (err error) {
 	if err != nil {
 		return err
 	}
-	if root != troot || rel == "" || trel == "" {
-		return fmt.Errorf("link %s to %s crosses layer roots", name, target)
+	if rel == "" || trel == "" {
+		return fmt.Errorf("link %s to %s links the image root", name, target)
 	}
 	if _, err := safefile.LstatRelative(rel, root); err == nil {
 		if err := safefile.RemoveAllRelative(rel, root); err != nil {
@@ -205,7 +206,51 @@ func (w *LayerWriter) AddLink(name, target string) (err error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return safefile.LinkRelative(trel, root, rel, root)
+	if root == troot {
+		return safefile.LinkRelative(trel, root, rel, root)
+	}
+	// The image's files are in the VHDX and the Utility VM's in the layer
+	// directory, so a link between them, as the base images have from
+	// UtilityVM\Files to Files, becomes a copy of the target.
+	return copyForLink(troot, trel, root, rel)
+}
+
+// copyForLink copies the file trel of troot to rel of root with its backup
+// stream: its data, streams and security descriptor, and its basic info.
+func copyForLink(troot *os.File, trel string, root *os.File, rel string) error {
+	src, err := safefile.OpenRelative(trel, troot, syscall.GENERIC_READ|winio.ACCESS_SYSTEM_SECURITY, syscall.FILE_SHARE_READ, winapi.FILE_OPEN, 0)
+	if err != nil {
+		return hcserror.New(err, "Failed to open link target", trel)
+	}
+	defer src.Close()
+	info, err := winio.GetFileBasicInfo(src)
+	if err != nil {
+		return err
+	}
+	dst, err := safefile.OpenRelative(rel, root, syscall.GENERIC_READ|syscall.GENERIC_WRITE|winio.WRITE_DAC|winio.WRITE_OWNER|winio.ACCESS_SYSTEM_SECURITY,
+		syscall.FILE_SHARE_READ, winapi.FILE_CREATE, 0)
+	if err != nil {
+		return hcserror.New(err, "Failed to create link copy", rel)
+	}
+	br := winio.NewBackupFileReader(src, true)
+	bw := winio.NewBackupFileWriter(dst, true)
+	_, err = io.Copy(bw, br)
+	if cErr := br.Close(); err == nil {
+		err = cErr
+	}
+	if cErr := bw.Close(); err == nil {
+		err = cErr
+	}
+	if err == nil {
+		err = winio.SetFileBasicInfo(dst, info)
+	}
+	if cErr := dst.Close(); err == nil {
+		err = cErr
+	}
+	if err != nil {
+		return fmt.Errorf("copy %s for a link to %s: %w", rel, trel, err)
+	}
+	return nil
 }
 
 // Remove deletes a file or directory tree that a lower layer added.
